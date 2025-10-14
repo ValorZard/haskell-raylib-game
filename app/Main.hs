@@ -20,6 +20,7 @@ import Foreign
     poke,
     withForeignPtr,
   )
+import Data.Vector.Storable.Mutable qualified as MV
 import Foreign.C (CFloat, withCString)
 import Raylib.Core
   ( beginDrawing,
@@ -38,7 +39,7 @@ import Raylib.Core
   )
 import Raylib.Core.Shapes (drawRectangle)
 import Raylib.Core.Text (drawFPS, drawText)
-import Raylib.Core.Textures (c'drawTexture, c'loadTexture, c'unloadTexture)
+import Raylib.Core.Textures (drawTexture, c'loadTexture, c'unloadTexture)
 import Raylib.Types (Color (Color), MouseButton (MouseButtonLeft), Texture, p'texture'height, p'texture'width)
 import Raylib.Util (raylibApplication)
 import Raylib.Util.Colors (black, green, maroon, rayWhite)
@@ -105,10 +106,9 @@ data AppState = AppState
   { texBunny :: !(Ptr Texture),
     halfTexWidth :: !CFloat,
     halfTexHeight :: !CFloat,
-    bunnies :: !(ForeignPtr Bunny), -- Store the bunnies as a pointer (C-style array) because Haskell linked lists are extremely slow
+    bunnies :: !(MV.IOVector Bunny), -- Store the bunnies as a pointer (C-style array) because Haskell linked lists are extremely slow
     bunniesCount :: !Int
   }
-  deriving (Show, Eq)
 
 startup :: IO AppState
 startup = do
@@ -125,11 +125,11 @@ startup = do
   -- but the code below is faster as it doesn't have to load the entire structure into Haskell
   tWidth <- peek (p'texture'width texPtr)
   tHeight <- peek (p'texture'height texPtr)
-  bunniesPtr <- mallocForeignPtrArray maxBunnies
+  bunnyVec <- MV.new maxBunnies
   return
     ( AppState
         { texBunny = texPtr,
-          bunnies = bunniesPtr,
+          bunnies = bunnyVec,
           halfTexWidth = fromIntegral tWidth / 2,
           halfTexHeight = fromIntegral tHeight / 2,
           bunniesCount = 0
@@ -138,22 +138,25 @@ startup = do
 
 mainLoop :: AppState -> IO AppState
 mainLoop state = do
-  withForeignPtr (bunnies state) $ \bptr -> do
+    let bVec :: MV.IOVector Bunny = bunnies state
     screenWidth <- getScreenWidth
     screenHeight <- getScreenHeight
 
     beginDrawing
     clearBackground rayWhite
-    forM_
+    Control.Monad.forM_
       [0 .. (bunniesCount state - 1)]
       ( \(!i) ->
           do
             -- Advancing the array pointer to get a pointer to a bunny
-            let bunny = advancePtr bptr i
+            bunny :: Bunny <- MV.read bVec i
             -- Advancing the bunny pointer to access the fields
-            _px <- peek $ p'px bunny
-            _py <- peek $ p'py bunny
-            c'drawTexture (texBunny state) (floor _px) (floor _py) (p'color bunny)
+            texture' :: Texture <- peek (texBunny state)
+            let px' = px bunny
+            let py' = py bunny
+            let color' = color bunny
+            -- Draw the bunny
+            drawTexture texture' (floor px') (floor py') color'
       )
     drawRectangle 0 0 screenWidth 40 black
     drawText ("bunnies: " ++ show (bunniesCount state)) 120 10 20 green
@@ -161,25 +164,25 @@ mainLoop state = do
     drawFPS 10 10
     endDrawing
 
-    forM_
+    Control.Monad.forM_
       [0 .. (bunniesCount state - 1)]
       ( \(!i) ->
           do
             -- Same thing as before, but reading (`peek`) _and_ writing (`poke`)
-            let bunny = advancePtr bptr i
-            _px <- peek $ p'px bunny
-            _py <- peek $ p'py bunny
-            _sx <- peek $ p'sx bunny
-            _sy <- peek $ p'sy bunny
-            let px' = _px + _sx
-                py' = _py + _sy
+            bunny :: Bunny <- MV.read bVec i
+            let px' = px bunny + sx bunny
+                py' = py bunny + sy bunny
                 adjX = px' + halfTexWidth state
                 adjY = py' + halfTexHeight state
-            poke (p'px bunny) px'
-            poke (p'py bunny) py'
-            when (adjX > fromIntegral screenWidth || adjX < 0) $ poke (p'sx bunny) (-_sx)
-            when (adjY > fromIntegral screenHeight || adjY < 40) $ poke (p'sy bunny) (-_sy)
-      )
+
+            let newBunny = bunny {px = px', 
+                                  py = py', 
+                                  sx = if (adjX > fromIntegral screenWidth || adjX < 0) then (-sx bunny) else (sx bunny), 
+                                  sy = if (adjY > fromIntegral screenHeight || adjY < 40) then (-sy bunny) else (sy bunny)
+                                  }
+
+            MV.write bVec i newBunny
+          )
 
     do
       lDown <- isMouseButtonDown MouseButtonLeft
@@ -189,23 +192,18 @@ mainLoop state = do
           let newBunnies = min (round (10000 * frameTime)) (maxBunnies - bunniesCount state)
           mx <- realToFrac <$> c'getMouseX
           my <- realToFrac <$> c'getMouseY
-          forM_
+          Control.Monad.forM_
             [bunniesCount state .. (bunniesCount state + newBunnies - 1)]
             ( \(!i) ->
                 do
-                  -- Creating elements uses `poke`, just like writing
-                  let bunny = advancePtr bptr i
                   xSpeed <- (/ 60) . fromIntegral <$> c'getRandomValue (-250) 250
                   ySpeed <- (/ 60) . fromIntegral <$> c'getRandomValue (-250) 250
                   r <- fromIntegral <$> c'getRandomValue 50 240
                   g <- fromIntegral <$> c'getRandomValue 80 240
                   b <- fromIntegral <$> c'getRandomValue 100 240
 
-                  poke (p'px bunny) mx
-                  poke (p'py bunny) my
-                  poke (p'sx bunny) xSpeed
-                  poke (p'sy bunny) ySpeed
-                  poke (p'color bunny) (Color r g b 255)
+                  let newBunny = Bunny mx my xSpeed ySpeed (Color r g b 255)
+                  MV.write bVec i newBunny
             )
           return $ state {bunniesCount = bunniesCount state + newBunnies}
         else return state
