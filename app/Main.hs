@@ -3,8 +3,9 @@ module Main where
 
 import Raylib.Core (clearBackground, initWindow, setTargetFPS, windowShouldClose, closeWindow)
 import Raylib.Core.Text (drawText)
+import Raylib.Core.Shapes (drawRectangle)
 import Raylib.Util (drawing, raylibApplication, WindowResources)
-import Raylib.Util.Colors (lightGray, rayWhite)
+import Raylib.Util.Colors (lightGray, blue, rayWhite)
 
 startup :: IO WindowResources
 startup = do
@@ -13,12 +14,14 @@ startup = do
   return window
 
 mainLoop :: WindowResources -> IO WindowResources
-mainLoop window =
+mainLoop window = do
   drawing
     ( do
         clearBackground rayWhite
         drawText "Basic raylib window" 30 40 18 lightGray
-    ) >> return window
+        drawRectangle 150 100 60 50 blue
+    )
+  return window
 
 shouldClose :: WindowResources -> IO Bool
 shouldClose _ = windowShouldClose
